@@ -12,6 +12,7 @@
   <a href="#-quick-start">Quick Start</a> •
   <a href="#-vision">Vision</a> •
   <a href="#-features">Features</a> •
+  <a href="initial%20commit/product_demo_walkthrough.md">📺 Demo</a> •
   <a href="#-architecture">Architecture</a> •
   <a href="#-roadmap">Roadmap</a> •
   <a href="#-contributing">Contributing</a>
@@ -41,6 +42,8 @@ Traditional job hunting is broken:
 ## 💡 The Solution
 
 Me Inc. creates a **self-reinforcing flywheel** where AI agents work together. **The key insight: you can enter from any point.**
+
+> 📺 **[Watch the Product Demo](initial%20commit/product_demo_walkthrough.md)** to see the Resume Coach in action.
 
 ```
 ┌──────────────────────────────────────────────────────────────────┐
