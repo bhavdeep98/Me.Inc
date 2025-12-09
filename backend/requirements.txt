@@ -11,3 +11,5 @@ python-multipart
 # LLM for resume parsing
 openai
 dspy-ai
+# HTTP client for scrapers
+httpx
