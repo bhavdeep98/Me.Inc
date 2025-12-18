@@ -48,6 +48,105 @@ interface OutreachContact {
   follow_up_count: number;
 }
 
+interface TimelineEvent {
+  type: 'status_change' | 'outreach';
+  date: string;
+  // Status change fields
+  old_status?: string;
+  new_status?: string;
+  notes?: string;
+  // Outreach fields
+  contact_name?: string;
+  method?: string;
+  status?: string;
+}
+
+function TimelineView({ applicationId }: { applicationId: string }) {
+  const [events, setEvents] = useState<TimelineEvent[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    const fetchTimeline = async () => {
+      try {
+        setLoading(true);
+        const response = await fetch(`${API_BASE}/api/applications/${applicationId}/timeline`);
+        if (response.ok) {
+          const data = await response.json();
+          setEvents(data);
+        }
+      } catch (error) {
+        console.error('Error fetching timeline:', error);
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    fetchTimeline();
+  }, [applicationId]);
+
+  if (loading) {
+    return <div className="text-center py-8 text-gray-500">Loading timeline...</div>;
+  }
+
+  if (events.length === 0) {
+    return (
+      <div className="text-center py-8 text-gray-500">
+        <p className="text-sm">No activity recorded yet.</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="border-l-2 border-gray-200 ml-3 space-y-6 pl-6 py-2 relative">
+      {events.map((event, i) => (
+        <div key={i} className="relative">
+          {/* Dot on the timeline */}
+          <div className={`absolute -left-[31px] top-1 w-4 h-4 rounded-full border-2 border-white shadow-sm ${event.type === 'status_change' ? 'bg-blue-500' : 'bg-purple-500'
+            }`} />
+
+          <div className="flex flex-col">
+            <span className="text-xs text-gray-400 mb-1">
+              {new Date(event.date).toISOString().split('T')[0]} {new Date(event.date).toISOString().split('T')[1].split('.')[0]}
+            </span>
+
+            {event.type === 'status_change' ? (
+              <div className="bg-gray-50 p-3 rounded-lg border">
+                <p className="text-sm font-medium text-gray-800">
+                  Status changed to <span className="text-blue-600">{event.new_status?.replace('_', ' ')}</span>
+                </p>
+                {event.old_status && (
+                  <p className="text-xs text-gray-500 mt-1">
+                    Previous: {event.old_status.replace('_', ' ')}
+                  </p>
+                )}
+                {event.notes && (
+                  <p className="text-xs text-gray-600 mt-2 italic">
+                    "{event.notes}"
+                  </p>
+                )}
+              </div>
+            ) : (
+              <div className="bg-purple-50 p-3 rounded-lg border border-purple-100">
+                <p className="text-sm font-medium text-purple-900">
+                  Outreach to {event.contact_name}
+                </p>
+                <div className="flex gap-2 mt-1">
+                  <Badge variant="outline" className="text-xs bg-white text-purple-700 hover:bg-white">
+                    {event.method}
+                  </Badge>
+                  <Badge variant="outline" className="text-xs bg-white text-gray-600 hover:bg-white">
+                    {event.status}
+                  </Badge>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 const statusColors = {
   researching: 'bg-blue-100 text-blue-800',
   applied: 'bg-green-100 text-green-800',
@@ -64,7 +163,12 @@ const priorityColors = {
   low: 'bg-green-100 text-green-800'
 };
 
-export default function ApplicationTracker({ profileId }: { profileId?: string }) {
+interface ApplicationTrackerProps {
+  profileId?: string | null;
+  onTransferToResumeCoach?: (suggestions: any, applicationContext: any) => void;
+}
+
+export default function ApplicationTracker({ profileId, onTransferToResumeCoach }: ApplicationTrackerProps) {
   const [applications, setApplications] = useState<Application[]>([]);
   const [selectedApp, setSelectedApp] = useState<Application | null>(null);
   const [outreachContacts, setOutreachContacts] = useState<OutreachContact[]>([]);
@@ -82,7 +186,7 @@ export default function ApplicationTracker({ profileId }: { profileId?: string }
     priority: 'medium',
     tags: ''
   });
-  
+
   const [isScrapingUrl, setIsScrapingUrl] = useState(false);
 
   // Research form
@@ -125,7 +229,7 @@ export default function ApplicationTracker({ profileId }: { profileId?: string }
 
   const scrapeJobUrl = async () => {
     if (!newApp.job_url.trim()) return;
-    
+
     setIsScrapingUrl(true);
     try {
       const response = await fetch(`${API_BASE}/api/jobs/scrape`, {
@@ -133,17 +237,17 @@ export default function ApplicationTracker({ profileId }: { profileId?: string }
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url: newApp.job_url })
       });
-      
+
       if (response.ok) {
         const scrapedData = await response.json();
-        
+
         // Auto-fill form with scraped data
         setNewApp(prev => ({
           ...prev,
           company_name: scrapedData.company_name || prev.company_name,
           job_title: scrapedData.job_title || prev.job_title,
         }));
-        
+
         // If we have tech stack or requirements, add them to research
         if (scrapedData.tech_stack || scrapedData.requirements) {
           setResearch(prev => ({
@@ -176,14 +280,14 @@ export default function ApplicationTracker({ profileId }: { profileId?: string }
       if (response.ok) {
         const app = await response.json();
         setApplications(prev => [app, ...prev]);
-        
+
         // If we have scraped research data, save it
         if (research.tech_stack || research.requirements || research.notes) {
           const researchData = {
             tech_stack: research.tech_stack.split(',').map(t => t.trim()).filter(t => t),
             requirements: research.requirements.split(',').map(t => t.trim()).filter(t => t)
           };
-          
+
           await fetch(`${API_BASE}/api/applications/${app.application_id}/research`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -193,7 +297,7 @@ export default function ApplicationTracker({ profileId }: { profileId?: string }
             })
           });
         }
-        
+
         setNewApp({
           company_name: '',
           job_title: '',
@@ -229,7 +333,7 @@ export default function ApplicationTracker({ profileId }: { profileId?: string }
 
       if (response.ok) {
         const updatedApp = await response.json();
-        setApplications(prev => prev.map(app => 
+        setApplications(prev => prev.map(app =>
           app.application_id === appId ? updatedApp : app
         ));
         if (selectedApp?.application_id === appId) {
@@ -269,7 +373,7 @@ export default function ApplicationTracker({ profileId }: { profileId?: string }
         if (appResponse.ok) {
           const updatedApp = await appResponse.json();
           setSelectedApp(updatedApp);
-          setApplications(prev => prev.map(app => 
+          setApplications(prev => prev.map(app =>
             app.application_id === selectedApp.application_id ? updatedApp : app
           ));
         }
@@ -357,7 +461,7 @@ export default function ApplicationTracker({ profileId }: { profileId?: string }
       const response = await fetch(`${API_BASE}/api/applications/${selectedApp.application_id}/create-resume-version`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ 
+        body: JSON.stringify({
           profile_id: profileId,
           apply_suggestions: true
         })
@@ -366,7 +470,7 @@ export default function ApplicationTracker({ profileId }: { profileId?: string }
       if (response.ok) {
         const result = await response.json();
         alert(`✅ Created tailored resume version: "${result.version_name}" (v${result.version_number})\n\nSkills emphasized: ${result.skills_emphasized.join(', ')}`);
-        
+
         // Refresh the application to show the linked version
         const appResponse = await fetch(`${API_BASE}/api/applications/${selectedApp.application_id}`);
         if (appResponse.ok) {
@@ -415,11 +519,10 @@ export default function ApplicationTracker({ profileId }: { profileId?: string }
               <div
                 key={app.application_id}
                 onClick={() => selectApplication(app)}
-                className={`p-3 border rounded-lg cursor-pointer transition-all hover:shadow-md ${
-                  selectedApp?.application_id === app.application_id
-                    ? 'border-blue-500 bg-blue-50'
-                    : 'border-gray-200 hover:border-gray-300'
-                }`}
+                className={`p-3 border rounded-lg cursor-pointer transition-all hover:shadow-md ${selectedApp?.application_id === app.application_id
+                  ? 'border-blue-500 bg-blue-50'
+                  : 'border-gray-200 hover:border-gray-300'
+                  }`}
               >
                 <div className="flex items-start justify-between mb-2">
                   <div>
@@ -435,14 +538,14 @@ export default function ApplicationTracker({ profileId }: { profileId?: string }
                     </Badge>
                   </div>
                 </div>
-                
+
                 <div className="flex items-center justify-between text-xs text-gray-500">
                   <span>👥 {app.outreach_count} contacts</span>
                   {app.deadline && (
-                    <span>⏰ {new Date(app.deadline).toLocaleDateString()}</span>
+                    <span>⏰ {new Date(app.deadline).toISOString().split('T')[0]}</span>
                   )}
                 </div>
-                
+
                 {app.tags.length > 0 && (
                   <div className="flex flex-wrap gap-1 mt-2">
                     {app.tags.map((tag, i) => (
@@ -490,7 +593,7 @@ export default function ApplicationTracker({ profileId }: { profileId?: string }
                 </Select>
               </div>
             </CardHeader>
-            
+
             <CardContent className="flex-1 overflow-auto">
               <Tabs defaultValue="research" className="h-full">
                 <TabsList className="grid w-full grid-cols-4">
@@ -499,7 +602,7 @@ export default function ApplicationTracker({ profileId }: { profileId?: string }
                   <TabsTrigger value="resume">📄 Resume</TabsTrigger>
                   <TabsTrigger value="timeline">📅 Timeline</TabsTrigger>
                 </TabsList>
-                
+
                 <TabsContent value="research" className="space-y-4">
                   <div className="flex justify-between items-center">
                     <h3 className="font-semibold">Company Research</h3>
@@ -507,7 +610,7 @@ export default function ApplicationTracker({ profileId }: { profileId?: string }
                       ✏️ Edit Research
                     </Button>
                   </div>
-                  
+
                   <div className="grid grid-cols-2 gap-4">
                     <div>
                       <label className="text-sm font-medium text-gray-700">Company Size</label>
@@ -532,7 +635,7 @@ export default function ApplicationTracker({ profileId }: { profileId?: string }
                       </div>
                     </div>
                   </div>
-                  
+
                   {selectedApp.company_notes && (
                     <div>
                       <label className="text-sm font-medium text-gray-700">Notes</label>
@@ -542,7 +645,7 @@ export default function ApplicationTracker({ profileId }: { profileId?: string }
                     </div>
                   )}
                 </TabsContent>
-                
+
                 <TabsContent value="outreach" className="space-y-4">
                   <div className="flex justify-between items-center">
                     <h3 className="font-semibold">Outreach Contacts</h3>
@@ -550,7 +653,7 @@ export default function ApplicationTracker({ profileId }: { profileId?: string }
                       + Add Contact
                     </Button>
                   </div>
-                  
+
                   <div className="space-y-3">
                     {outreachContacts.map((contact) => (
                       <div key={contact.contact_id} className="p-3 border rounded-lg">
@@ -560,30 +663,29 @@ export default function ApplicationTracker({ profileId }: { profileId?: string }
                             {contact.role && <p className="text-xs text-gray-600">{contact.role}</p>}
                           </div>
                           <div className="flex flex-col items-end gap-1">
-                            <Badge className={`text-xs ${
-                              contact.outreach_status === 'responded' ? 'bg-green-100 text-green-800' :
+                            <Badge className={`text-xs ${contact.outreach_status === 'responded' ? 'bg-green-100 text-green-800' :
                               contact.outreach_status === 'sent' ? 'bg-blue-100 text-blue-800' :
-                              'bg-gray-100 text-gray-800'
-                            }`}>
+                                'bg-gray-100 text-gray-800'
+                              }`}>
                               {contact.outreach_status}
                             </Badge>
                             <span className="text-xs text-gray-500">{contact.outreach_method}</span>
                           </div>
                         </div>
-                        
+
                         {contact.outreach_date && (
                           <p className="text-xs text-gray-500 mb-2">
-                            📅 Reached out: {new Date(contact.outreach_date).toLocaleDateString()}
+                            📅 Reached out: {new Date(contact.outreach_date).toISOString().split('T')[0]}
                           </p>
                         )}
-                        
+
                         {contact.message_subject && (
                           <div className="mb-2">
                             <p className="text-xs font-medium text-gray-700">Subject:</p>
                             <p className="text-xs text-gray-600">{contact.message_subject}</p>
                           </div>
                         )}
-                        
+
                         {contact.relationship_context && (
                           <div>
                             <p className="text-xs font-medium text-gray-700">Context:</p>
@@ -594,40 +696,57 @@ export default function ApplicationTracker({ profileId }: { profileId?: string }
                     ))}
                   </div>
                 </TabsContent>
-                
+
                 <TabsContent value="resume" className="space-y-4">
                   <div className="flex justify-between items-center">
                     <h3 className="font-semibold">Resume Customization</h3>
-                    {profileId && (
+                    {profileId ? (
                       <div className="flex gap-2">
-                        <Button 
-                          onClick={generateResumeSuggestions} 
-                          size="sm" 
+                        <Button
+                          onClick={generateResumeSuggestions}
+                          size="sm"
                           disabled={isLoading}
                           variant="outline"
                         >
                           {isLoading ? '⏳ Analyzing...' : '🤖 Get AI Suggestions'}
                         </Button>
                         {selectedApp?.suggested_resume_edits && (
-                          <Button 
-                            onClick={createTailoredResumeVersion} 
-                            size="sm" 
+                          <Button
+                            onClick={createTailoredResumeVersion}
+                            size="sm"
                             disabled={isLoading}
                           >
                             {isLoading ? '⏳ Creating...' : '📑 Create Tailored Version'}
                           </Button>
                         )}
                       </div>
+                    ) : (
+                      <div className="text-xs text-amber-600 bg-amber-50 px-3 py-1 rounded-full">
+                        ⚠️ Resume required
+                      </div>
                     )}
                   </div>
-                  
-                  {selectedApp.suggested_resume_edits ? (
+
+                  {!profileId ? (
+                    <div className="text-center py-8 bg-amber-50 rounded-lg border border-amber-200">
+                      <div className="text-amber-600 mb-2">📄</div>
+                      <h4 className="font-medium text-amber-800 mb-2">Resume Required</h4>
+                      <p className="text-sm text-amber-700 mb-4">
+                        Upload your resume in the Resume Coach tab to get AI-powered customization suggestions for this application.
+                      </p>
+                      <div className="text-xs text-amber-600 space-y-1">
+                        <p>• AI will analyze your resume against {selectedApp.company_name}'s requirements</p>
+                        <p>• Get specific suggestions for skills to highlight</p>
+                        <p>• Create tailored resume versions for different applications</p>
+                      </div>
+                    </div>
+                  ) : selectedApp.suggested_resume_edits ? (
                     <div className="space-y-4">
                       <div className="p-4 bg-blue-50 rounded-lg">
                         <h4 className="font-medium text-sm mb-2">AI Analysis</h4>
                         <p className="text-sm text-gray-700">{selectedApp.suggested_resume_edits.analysis}</p>
                       </div>
-                      
+
                       {selectedApp.suggested_resume_edits.skills_to_highlight?.length > 0 && (
                         <div>
                           <h4 className="font-medium text-sm mb-2">Skills to Highlight</h4>
@@ -640,10 +759,23 @@ export default function ApplicationTracker({ profileId }: { profileId?: string }
                           </div>
                         </div>
                       )}
-                      
+
+                      {selectedApp.suggested_resume_edits.missing_skills?.length > 0 && (
+                        <div>
+                          <h4 className="font-medium text-sm mb-2">⚠️ Missing Skills</h4>
+                          <div className="flex flex-wrap gap-2">
+                            {selectedApp.suggested_resume_edits.missing_skills.map((skill: string, i: number) => (
+                              <span key={i} className="px-2 py-1 bg-red-100 text-red-800 text-xs rounded">
+                                {skill}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
                       {selectedApp.suggested_resume_edits.suggestions?.length > 0 && (
                         <div>
-                          <h4 className="font-medium text-sm mb-2">Suggestions</h4>
+                          <h4 className="font-medium text-sm mb-2">💡 Suggestions</h4>
                           <ul className="space-y-2">
                             {selectedApp.suggested_resume_edits.suggestions.map((suggestion: string, i: number) => (
                               <li key={i} className="text-sm text-gray-700 flex items-start gap-2">
@@ -654,23 +786,54 @@ export default function ApplicationTracker({ profileId }: { profileId?: string }
                           </ul>
                         </div>
                       )}
+
+                      {selectedApp.suggested_resume_edits.red_flags?.length > 0 && (
+                        <div>
+                          <h4 className="font-medium text-sm mb-2">🚩 Potential Concerns</h4>
+                          <ul className="space-y-2">
+                            {selectedApp.suggested_resume_edits.red_flags.map((flag: string, i: number) => (
+                              <li key={i} className="text-sm text-red-700 flex items-start gap-2 bg-red-50 p-2 rounded">
+                                <span className="text-red-500">⚠️</span>
+                                {flag}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+
+                      {/* Transfer to Resume Coach Button */}
+                      {onTransferToResumeCoach && (
+                        <div className="pt-4 border-t">
+                          <Button
+                            onClick={() => onTransferToResumeCoach(
+                              selectedApp.suggested_resume_edits,
+                              {
+                                company: selectedApp.company_name,
+                                role: selectedApp.job_title,
+                                applicationId: selectedApp.application_id
+                              }
+                            )}
+                            className="w-full bg-purple-600 hover:bg-purple-700 text-white"
+                            size="sm"
+                          >
+                            🎯 Review & Apply in Resume Coach
+                          </Button>
+                          <p className="text-xs text-gray-500 mt-2 text-center">
+                            Switch to Resume Coach tab to interactively review and apply these suggestions
+                          </p>
+                        </div>
+                      )}
                     </div>
                   ) : (
                     <div className="text-center py-8 text-gray-500">
                       <p className="text-sm">No resume analysis yet.</p>
-                      {profileId ? (
-                        <p className="text-xs mt-1">Click "Get AI Suggestions" to analyze fit with your research.</p>
-                      ) : (
-                        <p className="text-xs mt-1">Upload a resume first to get AI suggestions.</p>
-                      )}
+                      <p className="text-xs mt-1">Click "Get AI Suggestions" to analyze fit with your research.</p>
                     </div>
                   )}
                 </TabsContent>
-                
-                <TabsContent value="timeline">
-                  <div className="text-center py-8 text-gray-500">
-                    <p className="text-sm">Timeline view coming soon...</p>
-                  </div>
+
+                <TabsContent value="timeline" className="space-y-4">
+                  <TimelineView applicationId={selectedApp.application_id} />
                 </TabsContent>
               </Tabs>
             </CardContent>
@@ -767,8 +930,8 @@ export default function ApplicationTracker({ profileId }: { profileId?: string }
               <Button variant="outline" onClick={() => setShowNewApp(false)}>
                 Cancel
               </Button>
-              <Button 
-                onClick={createApplication} 
+              <Button
+                onClick={createApplication}
                 disabled={!newApp.company_name || !newApp.job_title || isLoading}
               >
                 {isLoading ? 'Creating...' : 'Create Application'}
@@ -935,8 +1098,8 @@ export default function ApplicationTracker({ profileId }: { profileId?: string }
               <Button variant="outline" onClick={() => setShowOutreach(false)}>
                 Cancel
               </Button>
-              <Button 
-                onClick={addOutreachContact} 
+              <Button
+                onClick={addOutreachContact}
                 disabled={!newContact.name || isLoading}
               >
                 {isLoading ? 'Adding...' : 'Add Contact'}

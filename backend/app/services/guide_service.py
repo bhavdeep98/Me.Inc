@@ -33,16 +33,18 @@ class RewriteBulletPoint(dspy.Signature):
 
 class TailorResume(dspy.Signature):
     """
-    Analyze the fit between a candidate's resume and a target company/founder profile.
-    Provide actionable suggestions to tailor the resume.
+    Critically analyze the fit between a candidate's resume and a target company profile.
+    Be honest about gaps and misalignments. Provide specific, actionable suggestions.
     """
     resume_summary = dspy.InputField(desc="Summary of the candidate's experience and skills")
-    company_description = dspy.InputField(desc="Name and description of the target company")
+    company_description = dspy.InputField(desc="Detailed company info: role, tech stack, culture, requirements, notes")
     founder_profile = dspy.InputField(desc="Bio and interests of the founder or hiring manager")
     
-    fit_analysis = dspy.OutputField(desc="Brief analysis of alignment (or misalignment)")
-    key_skills_to_highlight = dspy.OutputField(desc="List of skills/keywords to emphasize")
-    tailoring_suggestions = dspy.OutputField(desc="3 specific, actionable suggestions for the resume")
+    fit_analysis = dspy.OutputField(desc="Critical analysis: strengths, weaknesses, gaps, and overall fit percentage")
+    key_skills_to_highlight = dspy.OutputField(desc="List of candidate's skills that match company needs")
+    missing_skills = dspy.OutputField(desc="Skills/experience the candidate lacks that the company wants")
+    tailoring_suggestions = dspy.OutputField(desc="5 specific, actionable suggestions to improve resume fit")
+    red_flags = dspy.OutputField(desc="Potential concerns or weaknesses that might hurt the application")
 
 
 class DraftTailoredContent(dspy.Signature):
@@ -155,8 +157,6 @@ class GuideService:
             "reasoning": pred.improvement_reason
         }
 
-        }
-
     def analyze_fit(self, resume_summary: str, experience_text: str, company: str, founder: str) -> dict:
         """Analyze fit and return tailoring suggestions + DRAFT content."""
         # 1. Analyze Fit
@@ -200,10 +200,27 @@ class GuideService:
         
         if not isinstance(bullets, list): bullets = []
 
+        # Parse missing skills and red flags
+        missing_skills = fit_pred.missing_skills
+        if isinstance(missing_skills, str):
+            try: missing_skills = ast.literal_eval(missing_skills)
+            except: missing_skills = [missing_skills]
+        if not isinstance(missing_skills, list): missing_skills = [str(missing_skills)]
+
+        red_flags = fit_pred.red_flags
+        if isinstance(red_flags, str):
+            if "\n" in red_flags: red_flags = [s.strip(" -*") for s in red_flags.split("\n") if s.strip()]
+            else:
+                try: red_flags = ast.literal_eval(red_flags)
+                except: red_flags = [red_flags]
+        if not isinstance(red_flags, list): red_flags = [str(red_flags)]
+
         return {
             "analysis": fit_pred.fit_analysis,
             "skills_to_highlight": skills,
+            "missing_skills": missing_skills,
             "suggestions": suggestions,
+            "red_flags": red_flags,
             "draft_summary": draft_pred.revised_summary,
             "draft_bullets": bullets
         }

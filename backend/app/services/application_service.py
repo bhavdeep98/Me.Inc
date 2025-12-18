@@ -344,10 +344,18 @@ Summary: {basics.get('summary', '')}
 Skills: {', '.join(skills.get('languages', []) + skills.get('frameworks', []))}
 """
         
+        # Extract experience highlights (first 3 bullets from latest role)
+        experience_text = ""
+        work_exp = profile.content.get('work_experience', [])
+        if work_exp:
+            latest = work_exp[0]
+            bullets = latest.get('accomplishments', [])[:3]
+            experience_text = "\n".join([b.get('raw_text', '') for b in bullets])
+
         # Use AI to analyze fit and suggest changes
         result = guide_service.analyze_fit(
             resume_summary=resume_summary,
-            experience_text="",  # Could add work experience here
+            experience_text=experience_text,
             company=company_context,
             founder=""
         )
@@ -356,7 +364,11 @@ Skills: {', '.join(skills.get('languages', []) + skills.get('frameworks', []))}
         suggestions = {
             "analysis": result.get("analysis", ""),
             "skills_to_highlight": result.get("skills_to_highlight", []),
+            "missing_skills": result.get("missing_skills", []),
             "suggestions": result.get("suggestions", []),
+            "red_flags": result.get("red_flags", []),
+            "draft_summary": result.get("draft_summary", ""),
+            "draft_bullets": result.get("draft_bullets", []),
             "generated_at": datetime.now().isoformat(),
             "company_context": {
                 "company_name": application.company_name,

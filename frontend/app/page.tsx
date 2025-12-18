@@ -259,6 +259,11 @@ export default function ResumeBuilder() {
   const [newVersionFounder, setNewVersionFounder] = useState('');
   const [isVersionLoading, setIsVersionLoading] = useState(false);
 
+  // Tab control and transfer state
+  const [activeTab, setActiveTab] = useState('resume');
+  const [transferredSuggestions, setTransferredSuggestions] = useState<any>(null);
+  const [transferContext, setTransferContext] = useState<any>(null);
+
   // Auto-scroll to bottom when new messages arrive
   useEffect(() => {
     if (scrollRef.current) {
@@ -266,14 +271,114 @@ export default function ResumeBuilder() {
     }
   }, [messages]);
 
+  // Handle transfer from Application Tracker to Resume Coach
+  const handleTransferToResumeCoach = (suggestions: any, applicationContext: any) => {
+    setTransferredSuggestions(suggestions);
+    setTransferContext(applicationContext);
+    setActiveTab('resume');
+    
+    // Add a message to the chat explaining the transfer
+    setMessages(prev => [...prev, {
+      role: 'agent',
+      content: `🎯 **Transferred from ${applicationContext.company} Application**
+
+I've received AI suggestions for tailoring your resume to **${applicationContext.company} - ${applicationContext.role}**.
+
+**Analysis:** ${suggestions.analysis}
+
+**Skills to Highlight:** ${suggestions.skills_to_highlight?.join(', ') || 'None specified'}
+
+${suggestions.missing_skills?.length > 0 ? `**Missing Skills:** ${suggestions.missing_skills.join(', ')}` : ''}
+
+**Key Suggestions:**
+${suggestions.suggestions?.map((s: string, i: number) => `${i + 1}. ${s}`).join('\n') || 'None provided'}
+
+${suggestions.red_flags?.length > 0 ? `**⚠️ Potential Concerns:**
+${suggestions.red_flags.map((f: string, i: number) => `• ${f}`).join('\n')}` : ''}
+
+---
+
+🔄 **Next Steps:**
+1. I'll help you apply these suggestions to specific resume sections
+2. Click "✨ Critique" on bullets that need improvement
+3. Use the version system to save your tailored resume
+
+Ready to start improving your resume for this application?`
+    }]);
+  };
+
+  // Apply transferred suggestions as pending changes
+  const applyTransferredSuggestions = () => {
+    if (!transferredSuggestions || !transferContext) return;
+
+    const newPending: PendingChange[] = [];
+
+    // If there's a draft summary, add it as a pending change
+    if (transferredSuggestions.draft_summary) {
+      newPending.push({
+        id: `transfer-summary-${Math.random().toString(36).substr(2, 9)}`,
+        field: 'basics.summary',
+        original: resumeData.basics.summary || '',
+        proposed: transferredSuggestions.draft_summary,
+        reason: `Tailored for ${transferContext.company} - ${transferContext.role}`
+      });
+    }
+
+    // If there are draft bullets, add them as pending changes
+    if (transferredSuggestions.draft_bullets && Array.isArray(transferredSuggestions.draft_bullets)) {
+      transferredSuggestions.draft_bullets.forEach((bullet: any, i: number) => {
+        // Try to match with existing bullets
+        const latestExp = resumeData.work_experience[0];
+        if (latestExp && latestExp.accomplishments) {
+          const accIndex = latestExp.accomplishments.findIndex(a => 
+            bullet.original && a.raw_text.includes(bullet.original.substring(0, 20))
+          );
+          if (accIndex >= 0) {
+            newPending.push({
+              id: `transfer-bullet-${0}-${accIndex}-${Math.random().toString(36).substr(2, 9)}`,
+              field: `exp-0-acc-${accIndex}`,
+              original: latestExp.accomplishments[accIndex].raw_text,
+              proposed: bullet.revised,
+              reason: bullet.reason || `Optimized for ${transferContext.company}`
+            });
+          }
+        }
+      });
+    }
+
+    if (newPending.length > 0) {
+      setPendingChanges(newPending);
+      setMessages(prev => [...prev, {
+        role: 'agent',
+        content: `✨ **Ready to Review ${newPending.length} Suggestions**
+
+I've prepared specific changes to your resume based on the ${transferContext.company} analysis. Let's review them one by one.
+
+👇 **First suggestion:**`,
+        action: { type: 'review', changeId: newPending[0].id }
+      }]);
+    }
+
+    // Clear the transferred suggestions
+    setTransferredSuggestions(null);
+    setTransferContext(null);
+  };
+
   // Load profile from URL if present
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const pid = params.get('pid');
-    if (pid) {
-      setProfileId(pid);
-      // We should also fetch the resume data
-      fetch(`${API_BASE}/api/resume/${pid}`)
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const pid = params.get('pid');
+      if (pid) {
+        setProfileId(pid);
+      }
+    }
+  }, []);
+
+  // Load resume data when profileId changes
+  useEffect(() => {
+    if (profileId) {
+      fetch(`${API_BASE}/api/resume/${profileId}`)
         .then(res => res.json())
         .then(data => {
           setResumeData({
@@ -290,14 +395,28 @@ export default function ResumeBuilder() {
             volunteer: data.content.volunteer || [],
             meta: data.content.meta || {}
           });
-          setMessages(prev => [...prev, {
-            role: 'agent',
-            content: `👋 Welcome back! I've loaded your profile.`
-          }]);
+          
+          // Only show welcome message if it's from URL, not from upload
+          if (typeof window !== 'undefined') {
+            const params = new URLSearchParams(window.location.search);
+            if (params.get('pid')) {
+            setMessages(prev => [...prev, {
+              role: 'agent',
+              content: `👋 Welcome back! I've loaded your profile: **${data.content.basics?.name || 'Unknown'}**
+
+Your resume is ready for editing and customization. You can:
+• Click "✨ Critique" on any bullet point for AI feedback
+• Create tailored versions for specific job applications
+• Edit any text by clicking on it directly
+
+Ready to improve your resume?`
+            }]);
+            }
+          }
         })
         .catch(err => console.error("Failed to load profile", err));
     }
-  }, []);
+  }, [profileId]);
 
   // Resume State
   const [resumeData, setResumeData] = useState<ResumeData>({
@@ -436,7 +555,7 @@ Your current resume state has been saved as a new version. You can switch betwee
 
           if (analysis.draft_summary) {
             newPending.push({
-              id: `summary-${Date.now()}`,
+              id: `summary-${Math.random().toString(36).substr(2, 9)}`,
               field: 'basics.summary',
               original: resumeData.basics.summary || '',
               proposed: analysis.draft_summary,
@@ -460,7 +579,7 @@ Your current resume state has been saved as a new version. You can switch betwee
                 const accIndex = latestExp.accomplishments.findIndex(a => a.raw_text.includes(b.original.substring(0, 20)));
                 if (accIndex >= 0) {
                   newPending.push({
-                    id: `bullet-${0}-${accIndex}-${Date.now()}`,
+                    id: `bullet-${0}-${accIndex}-${Math.random().toString(36).substr(2, 9)}`,
                     field: `exp-0-acc-${accIndex}`,
                     original: latestExp.accomplishments[accIndex].raw_text,
                     proposed: b.revised,
@@ -1038,7 +1157,7 @@ I'll analyze what's missing and ask targeted questions to help you write stronge
 
   return (
     <div className="h-screen bg-gradient-to-br from-slate-100 to-slate-200 p-4">
-      <Tabs defaultValue="resume" className="h-full flex flex-col">
+      <Tabs value={activeTab} onValueChange={setActiveTab} className="h-full flex flex-col">
         <TabsList className="grid w-full grid-cols-3 mb-4">
           <TabsTrigger value="resume">📄 Resume Coach</TabsTrigger>
           <TabsTrigger value="applications">📋 Job Applications</TabsTrigger>
@@ -1060,6 +1179,11 @@ I'll analyze what's missing and ask targeted questions to help you write stronge
             {profileId && !pendingCritique && (
               <span className="text-xs text-green-600 bg-green-50 px-2 py-1 rounded-full ml-2">
                 ✓ Saved
+              </span>
+            )}
+            {transferredSuggestions && transferContext && (
+              <span className="text-xs text-purple-600 bg-purple-50 px-2 py-1 rounded-full ml-2 animate-pulse">
+                🎯 {transferContext.company} Suggestions
               </span>
             )}
           </CardTitle>
@@ -1128,6 +1252,29 @@ I'll analyze what's missing and ask targeted questions to help you write stronge
               )}
             </div>
           </ScrollArea>
+
+          {/* Apply Transferred Suggestions Button */}
+          {transferredSuggestions && transferContext && (
+            <div className="px-4 py-3 bg-purple-50 border border-purple-200 rounded-lg">
+              <div className="flex items-center justify-between">
+                <div>
+                  <p className="text-sm font-medium text-purple-800">
+                    🎯 Ready to apply {transferContext.company} suggestions?
+                  </p>
+                  <p className="text-xs text-purple-600 mt-1">
+                    I'll help you review and apply the AI recommendations
+                  </p>
+                </div>
+                <Button
+                  onClick={applyTransferredSuggestions}
+                  size="sm"
+                  className="bg-purple-600 hover:bg-purple-700 text-white"
+                >
+                  ✨ Start Review
+                </Button>
+              </div>
+            </div>
+          )}
 
           <div className="flex gap-2 pt-2 border-t">
             <Textarea
@@ -1774,7 +1921,10 @@ I'll analyze what's missing and ask targeted questions to help you write stronge
         </TabsContent>
         
         <TabsContent value="applications" className="flex-1">
-          <ApplicationTracker profileId={profileId} />
+          <ApplicationTracker 
+            profileId={profileId} 
+            onTransferToResumeCoach={handleTransferToResumeCoach}
+          />
         </TabsContent>
         
         <TabsContent value="metrics" className="flex-1">
