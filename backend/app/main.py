@@ -2,7 +2,7 @@ from fastapi import FastAPI, UploadFile, File, HTTPException, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 from pydantic import BaseModel
-from typing import Optional, List
+from typing import Optional, List, Dict
 import uuid
 
 from app.database import engine, Base, get_db
@@ -68,8 +68,14 @@ async def upload_resume(
 ):
     """
     Upload a PDF resume, parse it with LLM, and store in database.
-    Returns the structured resume data.
+    Returns the structured resume data with performance metrics.
     """
+    from app.services.metrics_service import MetricsService
+    import time
+    
+    start_time = time.time()
+    metrics_service = MetricsService(db)
+    
     # Validate file type
     if not file.filename or not file.filename.lower().endswith('.pdf'):
         raise HTTPException(
@@ -80,6 +86,7 @@ async def upload_resume(
     # Read file contents
     try:
         pdf_bytes = await file.read()
+        file_size = len(pdf_bytes)
     except Exception as e:
         raise HTTPException(
             status_code=400,
@@ -101,9 +108,14 @@ async def upload_resume(
             detail=str(e)  # API key not set
         )
     
-    # Parse PDF with LLM (synchronous call)
+    # Parse PDF with LLM (with metrics)
     try:
-        parsed_content = pdf_parser.parse_pdf(pdf_bytes)
+        with metrics_service.time_operation(
+            "pdf_parse", 
+            file_size_bytes=file_size,
+            context_data={"filename": file.filename}
+        ):
+            parsed_content = pdf_parser.parse_pdf(pdf_bytes)
     except ValueError as e:
         raise HTTPException(
             status_code=422,
@@ -118,14 +130,40 @@ async def upload_resume(
     # Extract name for profile naming
     profile_name = parsed_content.get("basics", {}).get("name", "Unnamed Profile")
     
-    # Save to database
-    profile = ResumeProfile(
-        profile_name=profile_name,
-        content=parsed_content
+    # Save to database (with metrics)
+    try:
+        with metrics_service.time_operation(
+            "resume_save",
+            context_data={"profile_name": profile_name, "sections_count": len(parsed_content)}
+        ):
+            profile = ResumeProfile(
+                profile_name=profile_name,
+                content=parsed_content
+            )
+            db.add(profile)
+            db.commit()
+            db.refresh(profile)
+    except Exception as e:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Error saving resume: {str(e)}"
+        )
+    
+    # Record overall upload metrics
+    total_duration = time.time() - start_time
+    metrics_service.record_metric(
+        operation="resume_upload",
+        duration_seconds=total_duration,
+        file_size_bytes=file_size,
+        success=True,
+        context_data={
+            "filename": file.filename,
+            "profile_name": profile_name,
+            "sections_parsed": len(parsed_content),
+            "work_experience_count": len(parsed_content.get("work_experience", [])),
+            "total_bullets": sum(len(exp.get("accomplishments", [])) for exp in parsed_content.get("work_experience", []))
+        }
     )
-    db.add(profile)
-    db.commit()
-    db.refresh(profile)
     
     return ResumeResponse(
         profile_id=str(profile.profile_id),
@@ -252,6 +290,18 @@ class RefineResponse(BaseModel):
     refined_text: str
     reasoning: str
 
+class TailorRequest(BaseModel):
+    profile_id: str
+    target_company: str
+    founder_profile: Optional[str] = None
+
+class TailorResponse(BaseModel):
+    analysis: str
+    skills_to_highlight: List[str]
+    suggestions: List[str]
+    draft_summary: Optional[str] = None
+    draft_bullets: Optional[List[Dict]] = None
+
 @app.post("/api/guide/critique", response_model=CritiqueResponse)
 def critique_bullet(req: CritiqueRequest):
     """
@@ -285,6 +335,52 @@ def refine_bullet(req: RefineRequest):
             original=req.original_text,
             answer=req.context_answer,
             domain=req.domain
+        )
+        return result
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/guide/tailor", response_model=TailorResponse)
+def tailor_resume(req: TailorRequest, db: Session = Depends(get_db)):
+    """
+    Agent B (DSPy): Analyze fit between resume and company/founder.
+    """
+    try:
+        # Fetch resume summary from DB
+        try:
+            profile_uuid = uuid.UUID(req.profile_id)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid profile ID")
+            
+        profile = db.query(ResumeProfile).filter(ResumeProfile.profile_id == profile_uuid).first()
+        if not profile:
+            raise HTTPException(status_code=404, detail="Profile not found")
+            
+        # Construct summary from profile content
+        basics = profile.content.get('basics', {})
+        summary = f"{basics.get('name', '')} is a {basics.get('summary', '')}. "
+        
+        # Add quick skill summary
+        skills = profile.content.get('skills', {})
+        summary += f"Skills: {', '.join(skills.get('languages', []) + skills.get('frameworks', []))}."
+
+        # Extract experience highlights (first 3 bullets from latest role)
+        experience_text = ""
+        work_exp = profile.content.get('work_experience', [])
+        if work_exp:
+            latest = work_exp[0]
+            bullets = latest.get('accomplishments', [])[:3]
+            experience_text = "\n".join([b.get('raw_text', '') for b in bullets])
+
+        from app.services.guide_service import get_guide_service
+        guide_service = get_guide_service()
+        
+        result = guide_service.analyze_fit(
+            resume_summary=summary,
+            experience_text=experience_text,
+            company=req.target_company,
+            founder=req.founder_profile or "Not specified"
         )
         return result
     except Exception as e:
@@ -1290,3 +1386,562 @@ def infer_expertise_tags(user_id: str, db: Session = Depends(get_db)):
         "inferred_tags": suggested_tags,
         "message": "Expertise tags updated from resume"
     }
+
+
+# =============================================================================
+# Job Application Tracker Endpoints
+# =============================================================================
+
+class ApplicationCreateRequest(BaseModel):
+    company_name: str
+    job_title: str
+    job_url: Optional[str] = None
+    deadline: Optional[str] = None  # ISO date string
+    priority: str = "medium"
+    tags: Optional[List[str]] = None
+
+
+class ApplicationUpdateRequest(BaseModel):
+    company_name: Optional[str] = None
+    job_title: Optional[str] = None
+    job_url: Optional[str] = None
+    status: Optional[str] = None
+    deadline: Optional[str] = None
+    priority: Optional[str] = None
+    tags: Optional[List[str]] = None
+    status_note: Optional[str] = None
+
+
+class CompanyResearchRequest(BaseModel):
+    research_data: Dict
+    notes: Optional[str] = None
+
+
+class OutreachContactRequest(BaseModel):
+    name: str
+    role: Optional[str] = None
+    email: Optional[str] = None
+    linkedin_url: Optional[str] = None
+    outreach_method: str = "linkedin"
+    message_subject: Optional[str] = None
+    message_content: Optional[str] = None
+    relationship_context: Optional[str] = None
+
+
+class OutreachUpdateRequest(BaseModel):
+    role: Optional[str] = None
+    email: Optional[str] = None
+    outreach_status: Optional[str] = None
+    response_content: Optional[str] = None
+    notes: Optional[str] = None
+    follow_up_date: Optional[str] = None
+
+
+class ApplicationResponse(BaseModel):
+    application_id: str
+    company_name: str
+    job_title: str
+    job_url: Optional[str]
+    status: str
+    applied_date: Optional[str]
+    deadline: Optional[str]
+    priority: str
+    tags: List[str]
+    company_research: Dict
+    company_notes: Optional[str]
+    suggested_resume_edits: Optional[Dict]
+    outreach_count: int
+    created_at: str
+    updated_at: str
+
+    class Config:
+        from_attributes = True
+
+
+@app.post("/api/applications", response_model=ApplicationResponse)
+def create_application(req: ApplicationCreateRequest, db: Session = Depends(get_db)):
+    """Create a new job application"""
+    from app.services.application_service import ApplicationService
+    from datetime import datetime
+    
+    service = ApplicationService(db)
+    
+    deadline = None
+    if req.deadline:
+        try:
+            deadline = datetime.fromisoformat(req.deadline).date()
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid deadline format. Use ISO date string.")
+    
+    application = service.create_application(
+        company_name=req.company_name,
+        job_title=req.job_title,
+        job_url=req.job_url,
+        deadline=deadline,
+        priority=req.priority,
+        tags=req.tags
+    )
+    
+    return ApplicationResponse(
+        application_id=str(application.application_id),
+        company_name=application.company_name,
+        job_title=application.job_title,
+        job_url=application.job_url,
+        status=application.status,
+        applied_date=application.applied_date.isoformat() if application.applied_date else None,
+        deadline=application.deadline.isoformat() if application.deadline else None,
+        priority=application.priority,
+        tags=application.tags or [],
+        company_research=application.company_research or {},
+        company_notes=application.company_notes,
+        suggested_resume_edits=application.suggested_resume_edits,
+        outreach_count=len(application.outreach_contacts),
+        created_at=application.created_at.isoformat(),
+        updated_at=application.updated_at.isoformat()
+    )
+
+
+@app.get("/api/applications", response_model=List[ApplicationResponse])
+def list_applications(
+    status: Optional[str] = None,
+    priority: Optional[str] = None,
+    limit: int = 50,
+    offset: int = 0,
+    db: Session = Depends(get_db)
+):
+    """List all job applications with optional filters"""
+    from app.services.application_service import ApplicationService
+    
+    service = ApplicationService(db)
+    result = service.list_applications(
+        status=status,
+        priority=priority,
+        limit=limit,
+        offset=offset
+    )
+    
+    return [
+        ApplicationResponse(
+            application_id=str(app.application_id),
+            company_name=app.company_name,
+            job_title=app.job_title,
+            job_url=app.job_url,
+            status=app.status,
+            applied_date=app.applied_date.isoformat() if app.applied_date else None,
+            deadline=app.deadline.isoformat() if app.deadline else None,
+            priority=app.priority,
+            tags=app.tags or [],
+            company_research=app.company_research or {},
+            company_notes=app.company_notes,
+            suggested_resume_edits=app.suggested_resume_edits,
+            outreach_count=len(app.outreach_contacts),
+            created_at=app.created_at.isoformat(),
+            updated_at=app.updated_at.isoformat()
+        )
+        for app in result["applications"]
+    ]
+
+
+@app.get("/api/applications/{application_id}", response_model=ApplicationResponse)
+def get_application(application_id: str, db: Session = Depends(get_db)):
+    """Get a specific application by ID"""
+    from app.services.application_service import ApplicationService
+    
+    try:
+        app_uuid = uuid.UUID(application_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid application ID format")
+    
+    service = ApplicationService(db)
+    application = service.get_application(app_uuid)
+    
+    if not application:
+        raise HTTPException(status_code=404, detail="Application not found")
+    
+    return ApplicationResponse(
+        application_id=str(application.application_id),
+        company_name=application.company_name,
+        job_title=application.job_title,
+        job_url=application.job_url,
+        status=application.status,
+        applied_date=application.applied_date.isoformat() if application.applied_date else None,
+        deadline=application.deadline.isoformat() if application.deadline else None,
+        priority=application.priority,
+        tags=application.tags or [],
+        company_research=application.company_research or {},
+        company_notes=application.company_notes,
+        suggested_resume_edits=application.suggested_resume_edits,
+        outreach_count=len(application.outreach_contacts),
+        created_at=application.created_at.isoformat(),
+        updated_at=application.updated_at.isoformat()
+    )
+
+
+@app.patch("/api/applications/{application_id}", response_model=ApplicationResponse)
+def update_application(
+    application_id: str,
+    req: ApplicationUpdateRequest,
+    db: Session = Depends(get_db)
+):
+    """Update an application"""
+    from app.services.application_service import ApplicationService
+    from datetime import datetime
+    
+    try:
+        app_uuid = uuid.UUID(application_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid application ID format")
+    
+    service = ApplicationService(db)
+    
+    updates = {k: v for k, v in req.model_dump().items() if v is not None}
+    
+    # Convert deadline string to date
+    if "deadline" in updates and updates["deadline"]:
+        try:
+            updates["deadline"] = datetime.fromisoformat(updates["deadline"]).date()
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid deadline format")
+    
+    try:
+        application = service.update_application(app_uuid, updates)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    
+    return ApplicationResponse(
+        application_id=str(application.application_id),
+        company_name=application.company_name,
+        job_title=application.job_title,
+        job_url=application.job_url,
+        status=application.status,
+        applied_date=application.applied_date.isoformat() if application.applied_date else None,
+        deadline=application.deadline.isoformat() if application.deadline else None,
+        priority=application.priority,
+        tags=application.tags or [],
+        company_research=application.company_research or {},
+        company_notes=application.company_notes,
+        suggested_resume_edits=application.suggested_resume_edits,
+        outreach_count=len(application.outreach_contacts),
+        created_at=application.created_at.isoformat(),
+        updated_at=application.updated_at.isoformat()
+    )
+
+
+@app.delete("/api/applications/{application_id}")
+def delete_application(application_id: str, db: Session = Depends(get_db)):
+    """Delete an application"""
+    from app.services.application_service import ApplicationService
+    
+    try:
+        app_uuid = uuid.UUID(application_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid application ID format")
+    
+    service = ApplicationService(db)
+    success = service.delete_application(app_uuid)
+    
+    if not success:
+        raise HTTPException(status_code=404, detail="Application not found")
+    
+    return {"message": "Application deleted", "application_id": application_id}
+
+
+@app.post("/api/applications/{application_id}/research")
+def update_company_research(
+    application_id: str,
+    req: CompanyResearchRequest,
+    db: Session = Depends(get_db)
+):
+    """Update company research for an application"""
+    from app.services.application_service import ApplicationService
+    
+    try:
+        app_uuid = uuid.UUID(application_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid application ID format")
+    
+    service = ApplicationService(db)
+    
+    try:
+        application = service.update_company_research(
+            app_uuid,
+            req.research_data,
+            req.notes
+        )
+        return {
+            "message": "Research updated",
+            "application_id": application_id,
+            "research": application.company_research
+        }
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+@app.post("/api/applications/{application_id}/notes")
+def add_company_note(
+    application_id: str,
+    note: str,
+    db: Session = Depends(get_db)
+):
+    """Add a note to company research"""
+    from app.services.application_service import ApplicationService
+    
+    try:
+        app_uuid = uuid.UUID(application_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid application ID format")
+    
+    service = ApplicationService(db)
+    
+    try:
+        application = service.add_company_note(app_uuid, note)
+        return {
+            "message": "Note added",
+            "application_id": application_id,
+            "notes": application.company_notes
+        }
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+@app.post("/api/applications/{application_id}/outreach")
+def add_outreach_contact(
+    application_id: str,
+    req: OutreachContactRequest,
+    db: Session = Depends(get_db)
+):
+    """Add an outreach contact for an application"""
+    from app.services.application_service import ApplicationService
+    
+    try:
+        app_uuid = uuid.UUID(application_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid application ID format")
+    
+    service = ApplicationService(db)
+    
+    contact = service.add_outreach_contact(
+        application_id=app_uuid,
+        name=req.name,
+        role=req.role,
+        email=req.email,
+        linkedin_url=req.linkedin_url,
+        outreach_method=req.outreach_method,
+        message_subject=req.message_subject,
+        message_content=req.message_content,
+        relationship_context=req.relationship_context
+    )
+    
+    return {
+        "contact_id": str(contact.contact_id),
+        "name": contact.name,
+        "role": contact.role,
+        "outreach_date": contact.outreach_date.isoformat(),
+        "outreach_method": contact.outreach_method,
+        "outreach_status": contact.outreach_status
+    }
+
+
+@app.get("/api/applications/{application_id}/outreach")
+def list_outreach_contacts(application_id: str, db: Session = Depends(get_db)):
+    """List all outreach contacts for an application"""
+    from app.services.application_service import ApplicationService
+    
+    try:
+        app_uuid = uuid.UUID(application_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid application ID format")
+    
+    service = ApplicationService(db)
+    contacts = service.list_outreach_contacts(app_uuid)
+    
+    return [
+        {
+            "contact_id": str(c.contact_id),
+            "name": c.name,
+            "role": c.role,
+            "email": c.email,
+            "linkedin_url": c.linkedin_url,
+            "outreach_date": c.outreach_date.isoformat() if c.outreach_date else None,
+            "outreach_method": c.outreach_method,
+            "outreach_status": c.outreach_status,
+            "message_subject": c.message_subject,
+            "message_content": c.message_content,
+            "response_content": c.response_content,
+            "relationship_context": c.relationship_context,
+            "notes": c.notes,
+            "follow_up_date": c.follow_up_date.isoformat() if c.follow_up_date else None,
+            "follow_up_count": c.follow_up_count
+        }
+        for c in contacts
+    ]
+
+
+@app.patch("/api/outreach/{contact_id}")
+def update_outreach_contact(
+    contact_id: str,
+    req: OutreachUpdateRequest,
+    db: Session = Depends(get_db)
+):
+    """Update an outreach contact"""
+    from app.services.application_service import ApplicationService
+    from datetime import datetime
+    
+    try:
+        contact_uuid = uuid.UUID(contact_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid contact ID format")
+    
+    service = ApplicationService(db)
+    
+    updates = {k: v for k, v in req.model_dump().items() if v is not None}
+    
+    # Convert follow_up_date string to date
+    if "follow_up_date" in updates and updates["follow_up_date"]:
+        try:
+            updates["follow_up_date"] = datetime.fromisoformat(updates["follow_up_date"]).date()
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid follow_up_date format")
+    
+    try:
+        contact = service.update_outreach_contact(contact_uuid, updates)
+        return {
+            "message": "Contact updated",
+            "contact_id": str(contact.contact_id),
+            "outreach_status": contact.outreach_status
+        }
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+@app.post("/api/applications/{application_id}/resume-suggestions")
+def generate_resume_suggestions(
+    application_id: str,
+    profile_id: str,
+    db: Session = Depends(get_db)
+):
+    """Generate AI-powered resume suggestions based on company research"""
+    from app.services.application_service import ApplicationService
+    from app.services.metrics_service import MetricsService
+    
+    try:
+        app_uuid = uuid.UUID(application_id)
+        prof_uuid = uuid.UUID(profile_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid UUID format")
+    
+    service = ApplicationService(db)
+    metrics_service = MetricsService(db)
+    
+    try:
+        with metrics_service.time_operation(
+            "resume_suggestions",
+            context_data={"application_id": application_id, "profile_id": profile_id}
+        ):
+            suggestions = service.generate_resume_suggestions(app_uuid, prof_uuid)
+            return suggestions
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/applications/{application_id}/create-resume-version")
+def create_tailored_resume_version(
+    application_id: str,
+    profile_id: str,
+    apply_suggestions: bool = True,
+    db: Session = Depends(get_db)
+):
+    """Create a tailored resume version for this application"""
+    from app.services.application_service import ApplicationService
+    from app.services.metrics_service import MetricsService
+    
+    try:
+        app_uuid = uuid.UUID(application_id)
+        prof_uuid = uuid.UUID(profile_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid UUID format")
+    
+    service = ApplicationService(db)
+    metrics_service = MetricsService(db)
+    
+    try:
+        with metrics_service.time_operation(
+            "create_tailored_resume",
+            context_data={"application_id": application_id, "profile_id": profile_id}
+        ):
+            result = service.create_tailored_resume_version(app_uuid, prof_uuid, apply_suggestions)
+            return result
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/applications/stats")
+def get_application_stats(db: Session = Depends(get_db)):
+    """Get application statistics"""
+    from app.services.application_service import ApplicationService
+    
+    service = ApplicationService(db)
+    return service.get_application_stats()
+
+
+@app.get("/api/applications/{application_id}/timeline")
+def get_application_timeline(application_id: str, db: Session = Depends(get_db)):
+    """Get complete timeline of an application"""
+    from app.services.application_service import ApplicationService
+    
+    try:
+        app_uuid = uuid.UUID(application_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid application ID format")
+    
+    service = ApplicationService(db)
+    timeline = service.get_application_timeline(app_uuid)
+    
+    return {
+        "application_id": application_id,
+        "timeline": timeline
+    }
+
+
+class JobScrapeRequest(BaseModel):
+    url: str
+
+@app.post("/api/jobs/scrape")
+async def scrape_job_details(request: JobScrapeRequest, db: Session = Depends(get_db)):
+    """Scrape job details from a URL"""
+    from app.services.metrics_service import MetricsService
+    
+    metrics_service = MetricsService(db)
+    
+    try:
+        with metrics_service.time_operation(
+            "job_scrape",
+            context_data={"url": request.url, "domain": request.url.split("//")[1].split("/")[0] if "//" in request.url else "unknown"}
+        ):
+            from app.services.job_scraper import scrape_job_from_url
+            details = await scrape_job_from_url(request.url)
+            return details
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to scrape job: {str(e)}")
+
+
+@app.get("/api/metrics/operations")
+def get_operations_metrics(days: int = 30, db: Session = Depends(get_db)):
+    """Get performance metrics for all operations"""
+    from app.services.metrics_service import MetricsService
+    
+    metrics_service = MetricsService(db)
+    return metrics_service.get_all_operations_stats(days)
+
+
+@app.get("/api/metrics/{operation}")
+def get_operation_metrics(operation: str, days: int = 30, db: Session = Depends(get_db)):
+    """Get performance metrics for a specific operation"""
+    from app.services.metrics_service import MetricsService
+    
+    metrics_service = MetricsService(db)
+    return metrics_service.get_operation_stats(operation, days)

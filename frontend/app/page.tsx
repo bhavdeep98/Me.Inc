@@ -5,6 +5,10 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Textarea } from "@/components/ui/textarea";
+import { Input } from "@/components/ui/input";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import ApplicationTracker from "@/components/ApplicationTracker";
+import MetricsDashboard from "@/components/MetricsDashboard";
 
 // Type definitions for our resume schema
 interface Accomplishment {
@@ -14,6 +18,23 @@ interface Accomplishment {
     impact?: string;
   };
   tags?: string[];
+}
+
+// Version types
+interface ResumeVersionItem {
+  version_id: string;
+  version_name: string;
+  version_number: number;
+  targeted_role_type?: string;
+  targeted_company?: string;
+  is_master: boolean;
+  performance_metrics?: {
+    views: number;
+    applications: number;
+    interviews: number;
+    offers: number;
+  };
+  created_at?: string;
 }
 
 interface WorkExperience {
@@ -200,8 +221,12 @@ function EditableField({ value, onSave, multiline = false, className = '' }: Edi
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 
 export default function ResumeBuilder() {
-  const [messages, setMessages] = useState<{ role: 'user' | 'agent'; content: string }[]>([
-    { role: 'agent', content: "👋 Hello! I'm your Resume Coach powered by AI.\n\n**How to use:**\n1. 📄 Upload your resume PDF\n2. ✨ Click \"Critique\" on any bullet to get STAR analysis\n3. 💬 Answer my questions to improve your bullets\n4. ✏️ Click any text to edit directly\n\nLet's make your resume stand out!" }
+  const [messages, setMessages] = useState<{
+    role: 'user' | 'agent';
+    content: string;
+    action?: { type: 'review'; changeId: string }
+  }[]>([
+    { role: 'agent', content: "👋 Hello! I'm your Resume Coach powered by AI.\n\n**How to use:**\n1. 📄 Upload your resume PDF\n2. ✨ Click \"Critique\" on any bullet to get STAR analysis\n3. 💬 Answer my questions to improve your bullets\n4. ✏️ Click any text to edit directly\n5. 📑 Use **Versions** to create tailored resumes\n\nLet's make your resume stand out!" }
   ]);
   const [input, setInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -210,7 +235,29 @@ export default function ResumeBuilder() {
   const [profileId, setProfileId] = useState<string | null>(null);
   const [pendingCritique, setPendingCritique] = useState<PendingCritique | null>(null);
   const [activeBullet, setActiveBullet] = useState<{ expIndex: number; accIndex: number } | null>(null);
+
+  // Pending Agentic Changes
+  interface PendingChange {
+    id: string;
+    field: string; // 'basics.summary' or 'exp-0-acc-2'
+    original: string;
+    proposed: string;
+    reason: string;
+  }
+  const [pendingChanges, setPendingChanges] = useState<PendingChange[]>([]);
+
   const scrollRef = useRef<HTMLDivElement>(null);
+
+  // Version management state
+  const [versions, setVersions] = useState<ResumeVersionItem[]>([]);
+  const [currentVersionId, setCurrentVersionId] = useState<string | null>(null);
+  const [showVersionPanel, setShowVersionPanel] = useState(false);
+  const [showCreateVersion, setShowCreateVersion] = useState(false);
+  const [newVersionName, setNewVersionName] = useState('');
+  const [newVersionRole, setNewVersionRole] = useState('');
+  const [newVersionCompany, setNewVersionCompany] = useState('');
+  const [newVersionFounder, setNewVersionFounder] = useState('');
+  const [isVersionLoading, setIsVersionLoading] = useState(false);
 
   // Auto-scroll to bottom when new messages arrive
   useEffect(() => {
@@ -218,6 +265,39 @@ export default function ResumeBuilder() {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
   }, [messages]);
+
+  // Load profile from URL if present
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const pid = params.get('pid');
+    if (pid) {
+      setProfileId(pid);
+      // We should also fetch the resume data
+      fetch(`${API_BASE}/api/resume/${pid}`)
+        .then(res => res.json())
+        .then(data => {
+          setResumeData({
+            basics: data.content.basics || { name: "Unknown", summary: "" },
+            work_experience: data.content.work_experience || [],
+            education: data.content.education || [],
+            skills: data.content.skills || {},
+            projects: data.content.projects || [],
+            certifications: data.content.certifications || [],
+            publications: data.content.publications || [],
+            awards: data.content.awards || [],
+            patents: data.content.patents || [],
+            languages: data.content.languages || [],
+            volunteer: data.content.volunteer || [],
+            meta: data.content.meta || {}
+          });
+          setMessages(prev => [...prev, {
+            role: 'agent',
+            content: `👋 Welcome back! I've loaded your profile.`
+          }]);
+        })
+        .catch(err => console.error("Failed to load profile", err));
+    }
+  }, []);
 
   // Resume State
   const [resumeData, setResumeData] = useState<ResumeData>({
@@ -267,6 +347,325 @@ export default function ResumeBuilder() {
         i === eduIndex ? { ...edu, [field]: value } : edu
       )
     }));
+  };
+
+  // =========================================================================
+  // Version Management Functions
+  // =========================================================================
+
+  // Fetch versions when profile changes
+  useEffect(() => {
+    if (profileId) {
+      fetchVersions();
+    }
+  }, [profileId]);
+
+  const fetchVersions = async () => {
+    if (!profileId) return;
+
+    try {
+      const response = await fetch(`${API_BASE}/api/resume/${profileId}/versions`);
+      if (response.ok) {
+        const data = await response.json();
+        setVersions(data);
+      }
+    } catch (error) {
+      console.error('Error fetching versions:', error);
+    }
+  };
+
+  const createVersion = async () => {
+    if (!profileId || !newVersionName.trim()) return;
+
+    setIsVersionLoading(true);
+    try {
+      const response = await fetch(`${API_BASE}/api/versions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          profile_id: profileId,
+          version_name: newVersionName,
+          targeted_role_type: newVersionRole || undefined,
+          targeted_company: newVersionCompany || undefined,
+          content_overrides: resumeData
+        })
+      });
+
+      if (!response.ok) {
+        throw new Error('Failed to create version');
+      }
+
+      const newVersion = await response.json();
+
+      setMessages(prev => [...prev, {
+        role: 'agent',
+        content: `📑 **Version Created!**
+
+**${newVersion.version_name}** (v${newVersion.version_number})
+${newVersion.targeted_role_type ? `🎯 Role: ${newVersion.targeted_role_type}` : ''}
+${newVersion.targeted_company ? `🏢 Company: ${newVersion.targeted_company}` : ''}
+
+Your current resume state has been saved as a new version. You can switch between versions anytime!`
+      }]);
+
+      // Refresh versions list
+      await fetchVersions();
+
+      // If we have tailored info, run fit analysis
+      if (newVersionCompany || newVersionFounder) {
+        setMessages(prev => [...prev, {
+          role: 'agent',
+          content: `🧠 **Analyzing fit** for ${newVersionCompany}...\n\nReading founder profile and checking alignment...`
+        }]);
+
+        try {
+          const tailorResponse = await fetch(`${API_BASE}/api/guide/tailor`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              profile_id: profileId,
+              target_company: newVersionCompany || "Target Company",
+              founder_profile: newVersionFounder
+            })
+          });
+
+          const analysis = await tailorResponse.json();
+
+          // Queue up drafts if available
+          const newPending: PendingChange[] = [];
+
+          if (analysis.draft_summary) {
+            newPending.push({
+              id: `summary-${Date.now()}`,
+              field: 'basics.summary',
+              original: resumeData.basics.summary || '',
+              proposed: analysis.draft_summary,
+              reason: "Tailored to target company values"
+            });
+          }
+
+          if (analysis.draft_bullets && Array.isArray(analysis.draft_bullets)) {
+            analysis.draft_bullets.forEach((b: any, i: number) => {
+              // Find matching original bullet to strict match? Or just append?
+              // For now, let's assume the agent returns {original, revised} strictly
+              // We need to find the index. simplified: assume strictly ordered or provided
+              // Actually, the simplest way is for the agent to provide enough context or we fuzzy match.
+              // Let's use the 'experience_highlights' heuristic: we sent the first 3 bullets of latest role.
+              // So index is likely relative to that.
+
+              // Hack: Just propose them and let user confirm. We know it's latest role (index 0).
+              // We need to match the original text to find the exact index.
+              const latestExp = resumeData.work_experience[0];
+              if (latestExp && latestExp.accomplishments) {
+                const accIndex = latestExp.accomplishments.findIndex(a => a.raw_text.includes(b.original.substring(0, 20)));
+                if (accIndex >= 0) {
+                  newPending.push({
+                    id: `bullet-${0}-${accIndex}-${Date.now()}`,
+                    field: `exp-0-acc-${accIndex}`,
+                    original: latestExp.accomplishments[accIndex].raw_text,
+                    proposed: b.revised,
+                    reason: b.reason || "Impact optimization"
+                  });
+                }
+              }
+            });
+          }
+
+          setPendingChanges(newPending);
+
+          let messageContent = `🎯 **Tailored Suggestions**
+              
+**Analysis:**
+${analysis.analysis}
+
+**Key Skills:** ${analysis.skills_to_highlight.join(', ')}
+
+I have drafted **${newPending.length} suggested changes** for your resume.
+`;
+
+          if (newPending.length > 0) {
+            messageContent += `\n👇 **Let's review them one by one.**`;
+          } else {
+            messageContent += `\n_No specific text revisions generated. You can edit manually based on the suggestions!_`;
+          }
+
+          setMessages(prev => [...prev, {
+            role: 'agent',
+            content: messageContent,
+            action: newPending.length > 0 ? { type: 'review', changeId: newPending[0].id } : undefined
+          }]);
+
+        } catch (err) {
+          console.error("Tailor analysis failed", err);
+        }
+      }
+
+      // Reset form
+      setNewVersionName('');
+      setNewVersionRole('');
+      setNewVersionCompany('');
+      setNewVersionFounder('');
+      setShowCreateVersion(false);
+
+    } catch (error) {
+      console.error('Error creating version:', error);
+      setMessages(prev => [...prev, {
+        role: 'agent',
+        content: `❌ **Error creating version**: ${error instanceof Error ? error.message : 'Unknown error'}`
+      }]);
+    } finally {
+      setIsVersionLoading(false);
+    }
+  };
+
+  const loadVersion = async (versionId: string) => {
+    setIsVersionLoading(true);
+    try {
+      const response = await fetch(`${API_BASE}/api/versions/${versionId}`);
+      if (!response.ok) {
+        throw new Error('Failed to load version');
+      }
+
+      const version = await response.json();
+
+      // Update resume data with version content
+      setResumeData({
+        basics: version.content.basics || { name: "Unknown", summary: "" },
+        work_experience: version.content.work_experience || [],
+        education: version.content.education || [],
+        skills: version.content.skills || {},
+        projects: version.content.projects || [],
+        certifications: version.content.certifications || [],
+        publications: version.content.publications || [],
+        awards: version.content.awards || [],
+        patents: version.content.patents || [],
+        languages: version.content.languages || [],
+        volunteer: version.content.volunteer || [],
+        meta: version.content.meta || {}
+      });
+
+      setCurrentVersionId(versionId);
+      setShowVersionPanel(false);
+
+      setMessages(prev => [...prev, {
+        role: 'agent',
+        content: `📑 **Loaded: ${version.version_name}** (v${version.version_number})
+${version.targeted_role_type ? `\n🎯 Targeted for: ${version.targeted_role_type}` : ''}
+${version.targeted_company ? `\n🏢 Company: ${version.targeted_company}` : ''}
+${version.is_master ? '\n⭐ This is your master profile' : ''}
+
+You're now viewing this version. Any edits will update this version.`
+      }]);
+
+      // Track view
+      await fetch(`${API_BASE}/api/versions/${versionId}/track/views`, { method: 'POST' });
+
+    } catch (error) {
+      console.error('Error loading version:', error);
+      setMessages(prev => [...prev, {
+        role: 'agent',
+        content: `❌ **Error loading version**: ${error instanceof Error ? error.message : 'Unknown error'}`
+      }]);
+    } finally {
+      setIsVersionLoading(false);
+    }
+  };
+
+  const createMasterVersion = async () => {
+    if (!profileId) return;
+
+    setIsVersionLoading(true);
+    try {
+      const response = await fetch(`${API_BASE}/api/resume/${profileId}/master-version`, {
+        method: 'POST'
+      });
+
+      if (!response.ok) {
+        throw new Error('Failed to create master version');
+      }
+
+      const version = await response.json();
+
+      setMessages(prev => [...prev, {
+        role: 'agent',
+        content: `⭐ **Master Version ${version.version_number > 1 ? 'Updated' : 'Created'}!**
+
+Your master profile has been ${version.version_number > 1 ? 'updated with the latest content' : 'saved'}. This serves as your base resume for creating tailored versions.`
+      }]);
+
+      await fetchVersions();
+
+    } catch (error) {
+      console.error('Error creating master version:', error);
+    } finally {
+      setIsVersionLoading(false);
+    }
+  };
+
+  const duplicateVersion = async (versionId: string, versionName: string) => {
+    setIsVersionLoading(true);
+    try {
+      const response = await fetch(
+        `${API_BASE}/api/versions/${versionId}/duplicate?new_name=${encodeURIComponent(versionName + ' (Copy)')}`,
+        { method: 'POST' }
+      );
+
+      if (!response.ok) {
+        throw new Error('Failed to duplicate version');
+      }
+
+      setMessages(prev => [...prev, {
+        role: 'agent',
+        content: `📋 **Version Duplicated!**
+
+A copy of "${versionName}" has been created. You can now customize it independently.`
+      }]);
+
+      await fetchVersions();
+
+    } catch (error) {
+      console.error('Error duplicating version:', error);
+    } finally {
+      setIsVersionLoading(false);
+    }
+  };
+
+  const deleteVersion = async (versionId: string, versionName: string) => {
+    if (!confirm(`Are you sure you want to delete "${versionName}"?`)) return;
+
+    setIsVersionLoading(true);
+    try {
+      const response = await fetch(`${API_BASE}/api/versions/${versionId}`, {
+        method: 'DELETE'
+      });
+
+      if (!response.ok) {
+        const error = await response.json();
+        throw new Error(error.detail || 'Failed to delete version');
+      }
+
+      if (currentVersionId === versionId) {
+        setCurrentVersionId(null);
+      }
+
+      setMessages(prev => [...prev, {
+        role: 'agent',
+        content: `🗑️ **Version Deleted**
+
+"${versionName}" has been removed.`
+      }]);
+
+      await fetchVersions();
+
+    } catch (error) {
+      console.error('Error deleting version:', error);
+      setMessages(prev => [...prev, {
+        role: 'agent',
+        content: `❌ **Error**: ${error instanceof Error ? error.message : 'Cannot delete this version'}`
+      }]);
+    } finally {
+      setIsVersionLoading(false);
+    }
   };
 
   // Critique a bullet point using DSPy Agent
@@ -414,6 +813,54 @@ _The bullet has been updated in your resume. Click another bullet to continue im
     }
   };
 
+  // Handle Review Actions
+  const handleAcceptChange = (change: PendingChange) => {
+    // Apply change
+    if (change.field === 'basics.summary') {
+      updateBasics('summary', change.proposed);
+    } else if (change.field.startsWith('exp-')) {
+      const [_, expIdx, __, accIdx] = change.field.split('-');
+      updateAccomplishment(parseInt(expIdx), parseInt(accIdx), change.proposed);
+    }
+
+    // Remove from pending
+    const nextPending = pendingChanges.filter(p => p.id !== change.id);
+    setPendingChanges(nextPending);
+
+    // Prompt next or finish
+    if (nextPending.length > 0) {
+      setMessages(prev => [...prev, {
+        role: 'agent',
+        content: `✅ **Updated!** Next suggestion:\n\nFor: "${nextPending[0].original.substring(0, 50)}..."\n\n**Draft:** "${nextPending[0].proposed}"`,
+        action: { type: 'review', changeId: nextPending[0].id }
+      }]);
+    } else {
+      setMessages(prev => [...prev, {
+        role: 'agent',
+        content: "🎉 **All changes reviewed!** Your tailored version is ready."
+      }]);
+    }
+  };
+
+  const handleRejectChange = (change: PendingChange) => {
+    // Just remove
+    const nextPending = pendingChanges.filter(p => p.id !== change.id);
+    setPendingChanges(nextPending);
+
+    if (nextPending.length > 0) {
+      setMessages(prev => [...prev, {
+        role: 'agent',
+        content: `Skipped. Next suggestion:\n\nFor: "${nextPending[0].original.substring(0, 50)}..."\n\n**Draft:** "${nextPending[0].proposed}"`,
+        action: { type: 'review', changeId: nextPending[0].id }
+      }]);
+    } else {
+      setMessages(prev => [...prev, {
+        role: 'agent',
+        content: "All suggestions reviewed."
+      }]);
+    }
+  };
+
   const handleSend = async () => {
     if (!input.trim()) return;
 
@@ -465,9 +912,12 @@ What would you like to do?`
     setPendingCritique(null);
     setActiveBullet(null);
 
+    const uploadStartTime = Date.now();
+    const fileSizeMB = (file.size / (1024 * 1024)).toFixed(2);
+
     setMessages(prev => [...prev, {
       role: 'user',
-      content: `📤 Uploading **${file.name}**...`
+      content: `📤 Uploading **${file.name}** (${fileSizeMB} MB)...`
     }]);
 
     try {
@@ -503,7 +953,8 @@ What would you like to do?`
         meta: data.content.meta || {}
       });
 
-      // Build detailed success message
+      // Build detailed success message with performance metrics
+      const uploadDuration = ((Date.now() - uploadStartTime) / 1000).toFixed(1);
       const yearsExp = data.content.meta?.years_experience || 0;
       const archetype = data.content.meta?.core_archetype || "professional";
       const domain = data.content.meta?.primary_domain || "";
@@ -518,6 +969,7 @@ What would you like to do?`
 📊 **Profile:** ${data.content.basics?.name || 'Unknown'}
 ⏱️ **Experience:** ~${yearsExp} years (${archetype})${domain ? ` in ${domain}` : ''}
 📝 **Found:** ${expCount} roles with **${bulletCount} bullet points**
+🚀 **Processing time:** ${uploadDuration}s (${fileSizeMB} MB)
 
 ---
 
@@ -585,9 +1037,17 @@ I'll analyze what's missing and ask targeted questions to help you write stronge
   };
 
   return (
-    <div className="flex h-screen bg-gradient-to-br from-slate-100 to-slate-200 p-4 gap-4">
-      {/* Left: Chat Interface */}
-      <Card className="w-2/5 flex flex-col h-full shadow-xl">
+    <div className="h-screen bg-gradient-to-br from-slate-100 to-slate-200 p-4">
+      <Tabs defaultValue="resume" className="h-full flex flex-col">
+        <TabsList className="grid w-full grid-cols-3 mb-4">
+          <TabsTrigger value="resume">📄 Resume Coach</TabsTrigger>
+          <TabsTrigger value="applications">📋 Job Applications</TabsTrigger>
+          <TabsTrigger value="metrics">📊 Performance</TabsTrigger>
+        </TabsList>
+        
+        <TabsContent value="resume" className="flex-1 flex gap-4">
+          {/* Left: Chat Interface */}
+          <Card className="w-2/5 flex flex-col h-full shadow-xl">
         <CardHeader className="flex flex-row justify-between items-center bg-white border-b px-6 py-4">
           <CardTitle className="flex items-center gap-2">
             <span className="text-2xl">🎯</span>
@@ -637,6 +1097,20 @@ I'll analyze what's missing and ask targeted questions to help you write stronge
                       }`}
                   >
                     {msg.content}
+                    {msg.action && msg.action.type === 'review' && (
+                      <div className="mt-3 flex gap-2 pt-3 border-t border-slate-100">
+                        {(() => {
+                          const change = pendingChanges.find(p => p.id === msg.action?.changeId);
+                          if (!change) return <span className="text-xs text-slate-400 italic">Review completed</span>;
+                          return (
+                            <>
+                              <Button size="sm" className="bg-green-600 hover:bg-green-700 text-white" onClick={() => handleAcceptChange(change)}>Accept</Button>
+                              <Button size="sm" variant="ghost" onClick={() => handleRejectChange(change)}>Dismiss</Button>
+                            </>
+                          )
+                        })()}
+                      </div>
+                    )}
                   </div>
                 </div>
               ))}
@@ -691,13 +1165,217 @@ I'll analyze what's missing and ask targeted questions to help you write stronge
               ✏️ Click to edit
             </span>
           </CardTitle>
-          {resumeData.meta?.years_experience !== undefined && (
-            <span className="text-xs text-slate-500 bg-slate-100 px-3 py-1 rounded-full">
-              {resumeData.meta.years_experience}y · {resumeData.meta.core_archetype}
-              {resumeData.meta.primary_domain && ` · ${resumeData.meta.primary_domain}`}
-            </span>
-          )}
+          <div className="flex items-center gap-2">
+            {/* Version indicator & controls */}
+            {profileId && (
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setShowVersionPanel(!showVersionPanel)}
+                  className="text-xs"
+                >
+                  📑 Versions {versions.length > 0 && `(${versions.length})`}
+                </Button>
+                {currentVersionId && (
+                  <span className="text-xs text-blue-600 bg-blue-50 px-2 py-1 rounded-full">
+                    v{versions.find(v => v.version_id === currentVersionId)?.version_number || '?'}
+                  </span>
+                )}
+              </div>
+            )}
+            {resumeData.meta?.years_experience !== undefined && (
+              <span className="text-xs text-slate-500 bg-slate-100 px-3 py-1 rounded-full">
+                {resumeData.meta.years_experience}y · {resumeData.meta.core_archetype}
+                {resumeData.meta.primary_domain && ` · ${resumeData.meta.primary_domain}`}
+              </span>
+            )}
+          </div>
         </CardHeader>
+
+        {/* Version Management Panel */}
+        {showVersionPanel && profileId && (
+          <div className="border-b bg-gradient-to-r from-blue-50 to-indigo-50 p-4">
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="font-semibold text-slate-800 flex items-center gap-2">
+                📑 Resume Versions
+              </h3>
+              <div className="flex gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={createMasterVersion}
+                  disabled={isVersionLoading}
+                  className="text-xs"
+                >
+                  ⭐ Save as Master
+                </Button>
+                <Button
+                  size="sm"
+                  onClick={() => setShowCreateVersion(!showCreateVersion)}
+                  disabled={isVersionLoading}
+                  className="text-xs bg-blue-600 hover:bg-blue-700"
+                >
+                  + New Version
+                </Button>
+              </div>
+            </div>
+
+            {/* Create Version Form */}
+            {showCreateVersion && (
+              <div className="bg-white rounded-lg p-4 mb-3 border border-blue-200 shadow-sm">
+                <h4 className="font-medium text-sm mb-3 text-slate-700">Create Tailored Version</h4>
+                <div className="grid grid-cols-3 gap-3">
+                  <div>
+                    <label className="text-xs text-slate-500 block mb-1">Version Name *</label>
+                    <Input
+                      placeholder="e.g., Google SWE Application"
+                      value={newVersionName}
+                      onChange={(e) => setNewVersionName(e.target.value)}
+                      className="text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs text-slate-500 block mb-1">Target Role</label>
+                    <Input
+                      placeholder="e.g., Senior Engineer"
+                      value={newVersionRole}
+                      onChange={(e) => setNewVersionRole(e.target.value)}
+                      className="text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs text-slate-500 block mb-1">Target Company</label>
+                    <Input
+                      placeholder="e.g., Google"
+                      value={newVersionCompany}
+                      onChange={(e) => setNewVersionCompany(e.target.value)}
+                      className="text-sm"
+                    />
+                  </div>
+                </div>
+                <div className="mt-3">
+                  <label className="text-xs text-slate-500 block mb-1">Founder / Hiring Manager Profile (Optional)</label>
+                  <Textarea
+                    placeholder="Paste bio, tweets, or notes about the founder's values (e.g., 'Sam Altman: intense focus on AGI')"
+                    value={newVersionFounder}
+                    onChange={(e) => setNewVersionFounder(e.target.value)}
+                    className="text-sm h-20 resize-none"
+                  />
+                </div>
+                <div className="flex justify-end gap-2 mt-3">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => setShowCreateVersion(false)}
+                    className="text-xs"
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    size="sm"
+                    onClick={createVersion}
+                    disabled={!newVersionName.trim() || isVersionLoading}
+                    className="text-xs"
+                  >
+                    {isVersionLoading ? 'Creating...' : 'Create Version'}
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            {/* Versions List */}
+            {versions.length > 0 ? (
+              <div className="space-y-2 max-h-48 overflow-y-auto">
+                {versions.map((version) => (
+                  <div
+                    key={version.version_id}
+                    className={`flex items-center justify-between p-3 rounded-lg border transition-all ${currentVersionId === version.version_id
+                      ? 'bg-blue-100 border-blue-300'
+                      : 'bg-white border-slate-200 hover:border-blue-200 hover:bg-blue-50/50'
+                      }`}
+                  >
+                    <div className="flex-1">
+                      <div className="flex items-center gap-2">
+                        <span className="font-medium text-sm text-slate-800">
+                          {version.version_name}
+                        </span>
+                        <span className="text-xs text-slate-400">v{version.version_number}</span>
+                        {version.is_master && (
+                          <span className="text-xs bg-yellow-100 text-yellow-700 px-1.5 py-0.5 rounded">
+                            ⭐ Master
+                          </span>
+                        )}
+                        {currentVersionId === version.version_id && (
+                          <span className="text-xs bg-blue-200 text-blue-700 px-1.5 py-0.5 rounded">
+                            Active
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-3 mt-1">
+                        {version.targeted_role_type && (
+                          <span className="text-xs text-slate-500">🎯 {version.targeted_role_type}</span>
+                        )}
+                        {version.targeted_company && (
+                          <span className="text-xs text-slate-500">🏢 {version.targeted_company}</span>
+                        )}
+                        {version.performance_metrics && (
+                          <span className="text-xs text-slate-400">
+                            👁 {version.performance_metrics.views} ·
+                            📤 {version.performance_metrics.applications} ·
+                            💼 {version.performance_metrics.interviews}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      {currentVersionId !== version.version_id && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => loadVersion(version.version_id)}
+                          disabled={isVersionLoading}
+                          className="text-xs h-7 px-2"
+                        >
+                          Load
+                        </Button>
+                      )}
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => duplicateVersion(version.version_id, version.version_name)}
+                        disabled={isVersionLoading}
+                        className="text-xs h-7 px-2"
+                        title="Duplicate"
+                      >
+                        📋
+                      </Button>
+                      {!version.is_master && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => deleteVersion(version.version_id, version.version_name)}
+                          disabled={isVersionLoading}
+                          className="text-xs h-7 px-2 text-red-500 hover:text-red-700 hover:bg-red-50"
+                          title="Delete"
+                        >
+                          🗑️
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="text-center py-4 text-slate-500 text-sm bg-white rounded-lg border border-dashed">
+                <p>No versions yet. Create your first version to track different resume variations!</p>
+                <p className="text-xs mt-1 text-slate-400">
+                  💡 Tip: Create versions for different job applications or role types
+                </p>
+              </div>
+            )}
+          </div>
+        )}
 
         <CardContent className="flex-1 overflow-auto p-6">
           {/* Resume Document */}
@@ -736,13 +1414,20 @@ I'll analyze what's missing and ask targeted questions to help you write stronge
                 )}
               </div>
               {resumeData.basics.summary && (
-                <p className="mt-4 text-slate-700 leading-relaxed text-sm">
+                <div className="mt-4 text-slate-700 leading-relaxed text-sm">
                   <EditableField
-                    value={resumeData.basics.summary}
+                    value={(() => {
+                      const change = pendingChanges.find(p => p.field === 'basics.summary');
+                      return change ? change.proposed : resumeData.basics.summary;
+                    })()}
                     onSave={(v) => updateBasics('summary', v)}
                     multiline
+                    className={pendingChanges.some(p => p.field === 'basics.summary') ? "bg-amber-100 ring-2 ring-amber-400" : ""}
                   />
-                </p>
+                  {pendingChanges.some(p => p.field === 'basics.summary') && (
+                    <div className="text-xs text-amber-600 font-semibold mt-1">✨ Suggested Update (Review in Chat)</div>
+                  )}
+                </div>
               )}
             </div>
 
@@ -803,10 +1488,17 @@ I'll analyze what's missing and ask targeted questions to help you write stronge
                                 <span className="text-slate-400 mt-0.5">•</span>
                                 <div className="flex-1 text-slate-700 leading-relaxed text-sm">
                                   <EditableField
-                                    value={acc.raw_text}
+                                    value={(() => {
+                                      const change = pendingChanges.find(p => p.field === `exp-${i}-acc-${j}`);
+                                      return change ? change.proposed : acc.raw_text;
+                                    })()}
                                     onSave={(v) => updateAccomplishment(i, j, v)}
                                     multiline
+                                    className={pendingChanges.some(p => p.field === `exp-${i}-acc-${j}`) ? "bg-amber-100 ring-2 ring-amber-400" : ""}
                                   />
+                                  {pendingChanges.some(p => p.field === `exp-${i}-acc-${j}`) && (
+                                    <div className="text-xs text-amber-600 font-semibold mt-1">✨ Suggested Update (Review in Chat)</div>
+                                  )}
                                 </div>
                                 <button
                                   onClick={() => handleCritique(i, j, acc.raw_text, exp.company)}
@@ -1079,6 +1771,18 @@ I'll analyze what's missing and ask targeted questions to help you write stronge
           </div>
         </CardContent>
       </Card>
+        </TabsContent>
+        
+        <TabsContent value="applications" className="flex-1">
+          <ApplicationTracker profileId={profileId} />
+        </TabsContent>
+        
+        <TabsContent value="metrics" className="flex-1">
+          <div className="h-full overflow-auto p-4">
+            <MetricsDashboard />
+          </div>
+        </TabsContent>
+      </Tabs>
     </div>
   );
 }

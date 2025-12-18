@@ -1,9 +1,187 @@
-from sqlalchemy import Column, Integer, String, Boolean, DateTime, CheckConstraint, ForeignKey, JSON, Text, DECIMAL, Date, BigInteger, ARRAY
+from sqlalchemy import Column, Integer, String, Boolean, DateTime, CheckConstraint, ForeignKey, JSON, Text, DECIMAL, Date, BigInteger, Float
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 import uuid
 from app.database import Base
+
+
+# =============================================================================
+# PERFORMANCE METRICS MODELS
+# =============================================================================
+
+class PerformanceMetric(Base):
+    """Store performance metrics for operations"""
+    __tablename__ = "performance_metrics"
+
+    metric_id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    operation = Column(String(100), nullable=False)  # resume_upload, pdf_parse, ai_critique, etc.
+    duration_seconds = Column(Float, nullable=False)
+    file_size_bytes = Column(Integer)
+    success = Column(String(20), nullable=False)  # success, error, timeout
+    error_message = Column(String(500))
+    context_data = Column(JSON, default={})  # Additional context
+    created_at = Column(DateTime, server_default=func.now())
+
+
+# =============================================================================
+# JOB APPLICATION TRACKER MODELS
+# =============================================================================
+
+class JobApplication(Base):
+    """Track job applications and their lifecycle"""
+    __tablename__ = "job_applications"
+
+    application_id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    
+    # Basic Info
+    company_name = Column(String(255), nullable=False)
+    job_title = Column(String(255), nullable=False)
+    job_url = Column(Text)
+    
+    # Application Status
+    status = Column(String(50), default="researching")  # researching, applied, phone_screen, interview, offer, rejected, withdrawn
+    applied_date = Column(Date)
+    deadline = Column(Date)
+    
+    # Company Research
+    company_research = Column(JSON, default={})  # {"size": "50-100", "funding": "Series B", "culture": "...", "tech_stack": [...]}
+    company_notes = Column(Text)  # Free-form notes about the company
+    
+    # Resume Customization
+    resume_version_id = Column(UUID(as_uuid=True), ForeignKey('resume_versions.version_id'), nullable=True)
+    resume_customizations = Column(JSON, default={})  # What was changed for this application
+    
+    # AI Suggestions
+    suggested_resume_edits = Column(JSON, default={})  # AI-generated suggestions based on research
+    applied_suggestions = Column(JSON, default=[])     # Which suggestions were actually applied
+    
+    # Tracking
+    priority = Column(String(20), default="medium")  # high, medium, low
+    tags = Column(JSON, default=[])  # Custom tags for organization
+    
+    # Metadata
+    created_at = Column(DateTime, server_default=func.now())
+    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
+
+    # Relationships
+    outreach_contacts = relationship("OutreachContact", back_populates="application", cascade="all, delete-orphan")
+    status_history = relationship("ApplicationStatusHistory", back_populates="application", cascade="all, delete-orphan")
+
+    __table_args__ = (
+        CheckConstraint("status IN ('researching', 'applied', 'phone_screen', 'interview', 'offer', 'rejected', 'withdrawn')", name='check_application_status'),
+        CheckConstraint("priority IN ('high', 'medium', 'low')", name='check_priority'),
+    )
+
+
+class OutreachContact(Base):
+    """Track people you've reached out to for each application"""
+    __tablename__ = "outreach_contacts"
+
+    contact_id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    application_id = Column(UUID(as_uuid=True), ForeignKey('job_applications.application_id', ondelete='CASCADE'))
+    
+    # Contact Info
+    name = Column(String(255), nullable=False)
+    role = Column(String(255))
+    email = Column(String(255))
+    linkedin_url = Column(Text)
+    
+    # Outreach Tracking
+    outreach_date = Column(Date)
+    outreach_method = Column(String(50))  # email, linkedin, referral, cold_call
+    outreach_status = Column(String(50), default="sent")  # sent, responded, no_response, bounced
+    
+    # Message Content
+    message_subject = Column(String(500))
+    message_content = Column(Text)
+    response_content = Column(Text)
+    
+    # Follow-up
+    follow_up_date = Column(Date)
+    follow_up_count = Column(Integer, default=0)
+    
+    # Notes
+    notes = Column(Text)
+    relationship_context = Column(Text)  # How you know them or found them
+    
+    # Metadata
+    created_at = Column(DateTime, server_default=func.now())
+    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
+
+    # Relationships
+    application = relationship("JobApplication", back_populates="outreach_contacts")
+
+    __table_args__ = (
+        CheckConstraint("outreach_method IN ('email', 'linkedin', 'referral', 'cold_call', 'other')", name='check_outreach_method'),
+        CheckConstraint("outreach_status IN ('sent', 'responded', 'no_response', 'bounced')", name='check_outreach_status'),
+    )
+
+
+class ApplicationStatusHistory(Base):
+    """Track status changes over time"""
+    __tablename__ = "application_status_history"
+
+    history_id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    application_id = Column(UUID(as_uuid=True), ForeignKey('job_applications.application_id', ondelete='CASCADE'))
+    
+    # Status Change
+    old_status = Column(String(50))
+    new_status = Column(String(50), nullable=False)
+    changed_at = Column(DateTime, server_default=func.now())
+    
+    # Context
+    notes = Column(Text)
+    changed_by = Column(String(50), default="user")  # user, system, ai
+    
+    # Relationships
+    application = relationship("JobApplication", back_populates="status_history")
+
+
+class CompanyIntelligence(Base):
+    """Reusable company research and intelligence"""
+    __tablename__ = "company_intelligence"
+
+    company_id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    company_name = Column(String(255), nullable=False, unique=True)
+    
+    # Basic Info
+    website = Column(Text)
+    description = Column(Text)
+    industry = Column(String(100))
+    
+    # Size & Stage
+    employee_count = Column(Integer)
+    employee_range = Column(String(50))  # "1-10", "11-50", etc.
+    stage = Column(String(50))  # startup, growth, enterprise
+    
+    # Funding
+    funding_total = Column(BigInteger)
+    last_funding_round = Column(String(50))
+    last_funding_date = Column(Date)
+    investors = Column(JSON, default=[])
+    
+    # Culture & Values
+    culture_notes = Column(Text)
+    values = Column(JSON, default=[])
+    work_environment = Column(String(50))  # remote, hybrid, onsite
+    
+    # Tech & Requirements
+    tech_stack = Column(JSON, default=[])
+    common_requirements = Column(JSON, default=[])  # Skills they often look for
+    
+    # Intelligence Metadata
+    last_researched = Column(DateTime)
+    research_sources = Column(JSON, default=[])  # Where info came from
+    confidence_score = Column(Integer, default=50)  # How confident we are in the data
+    
+    # Metadata
+    created_at = Column(DateTime, server_default=func.now())
+    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
+
+    __table_args__ = (
+        CheckConstraint('confidence_score >= 0 AND confidence_score <= 100', name='check_confidence_score'),
+    )
 
 
 # =============================================================================
@@ -59,12 +237,12 @@ class Startup(Base):
     traction_score = Column(Integer)
     traction_signals = Column(JSON)
     
-    # Tags (denormalized for fast filtering)
-    tags_array = Column(ARRAY(String))
-    focus_areas = Column(ARRAY(String))
-    industries = Column(ARRAY(String))
-    tech_tags = Column(ARRAY(String))
-    business_models = Column(ARRAY(String))
+    # Tags (denormalized for fast filtering) - Using JSON for SQLite compatibility
+    tags_array = Column(JSON, default=[])
+    focus_areas = Column(JSON, default=[])
+    industries = Column(JSON, default=[])
+    tech_tags = Column(JSON, default=[])
+    business_models = Column(JSON, default=[])
     
     # Industry & Tech
     industry = Column(String(100))

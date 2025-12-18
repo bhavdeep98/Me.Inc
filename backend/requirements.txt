@@ -13,3 +13,6 @@ openai
 dspy-ai
 # HTTP client for scrapers
 httpx
+# Web scraping
+beautifulsoup4
+lxml

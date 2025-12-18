@@ -31,6 +31,34 @@ class RewriteBulletPoint(dspy.Signature):
     improvement_reason = dspy.OutputField(desc="Why this version is better")
 
 
+class TailorResume(dspy.Signature):
+    """
+    Analyze the fit between a candidate's resume and a target company/founder profile.
+    Provide actionable suggestions to tailor the resume.
+    """
+    resume_summary = dspy.InputField(desc="Summary of the candidate's experience and skills")
+    company_description = dspy.InputField(desc="Name and description of the target company")
+    founder_profile = dspy.InputField(desc="Bio and interests of the founder or hiring manager")
+    
+    fit_analysis = dspy.OutputField(desc="Brief analysis of alignment (or misalignment)")
+    key_skills_to_highlight = dspy.OutputField(desc="List of skills/keywords to emphasize")
+    tailoring_suggestions = dspy.OutputField(desc="3 specific, actionable suggestions for the resume")
+
+
+class DraftTailoredContent(dspy.Signature):
+    """
+    Draft a tailored professional summary and revise key bullet points to align with the target company/founder.
+    """
+    current_summary = dspy.InputField(desc="The candidate's current professional summary")
+    experience_highlights = dspy.InputField(desc="Key bullet points from experience")
+    target_company = dspy.InputField(desc="Target company name and description")
+    founder_values = dspy.InputField(desc="Founder/Hiring Manager values and interests")
+    key_skills = dspy.InputField(desc="Key skills identified for this role")
+    
+    revised_summary = dspy.OutputField(desc="A completely rewritten summary (3-4 sentences) that pitches the candidate specifically for this opportunity")
+    revised_bullets = dspy.OutputField(desc="List of 2-3 key bullet points rewritten to emphasize the target values/skills. Format: [{'original': '...', 'revised': '...', 'reason': '...'}]")
+
+
 # 2. Define the Module (The "Logic")
 
 class GuideAgent(dspy.Module):
@@ -39,6 +67,8 @@ class GuideAgent(dspy.Module):
         # In a real app, we'd add 'dspy.Retrieve(k=3)' here for RAG
         self.critique_prog = dspy.ChainOfThought(CritiqueBulletPoint)
         self.rewrite_prog = dspy.ChainOfThought(RewriteBulletPoint)
+        self.tailor_prog = dspy.ChainOfThought(TailorResume)
+        self.draft_prog = dspy.ChainOfThought(DraftTailoredContent)
     
     def forward(self, task_type: str, **kwargs):
         if task_type == "critique":
@@ -52,6 +82,20 @@ class GuideAgent(dspy.Module):
                 original_text=kwargs["original_text"],
                 context_answer=kwargs["context_answer"],
                 domain=kwargs["domain"]
+            )
+        elif task_type == "tailor":
+            return self.tailor_prog(
+                resume_summary=kwargs["resume_summary"],
+                company_description=kwargs["company_description"],
+                founder_profile=kwargs["founder_profile"]
+            )
+        elif task_type == "draft":
+            return self.draft_prog(
+                current_summary=kwargs["current_summary"],
+                experience_highlights=kwargs["experience_highlights"],
+                target_company=kwargs["target_company"],
+                founder_values=kwargs["founder_values"],
+                key_skills=kwargs["key_skills"]
             )
 
 # 3. Service Wrapper
@@ -109,6 +153,59 @@ class GuideService:
         return {
             "refined_text": pred.refined_bullet,
             "reasoning": pred.improvement_reason
+        }
+
+        }
+
+    def analyze_fit(self, resume_summary: str, experience_text: str, company: str, founder: str) -> dict:
+        """Analyze fit and return tailoring suggestions + DRAFT content."""
+        # 1. Analyze Fit
+        fit_pred = self.agent(
+            task_type="tailor",
+            resume_summary=resume_summary,
+            company_description=company,
+            founder_profile=founder
+        )
+        
+        # Parse list fields
+        skills = fit_pred.key_skills_to_highlight
+        if isinstance(skills, str):
+            try: skills = ast.literal_eval(skills)
+            except: skills = [skills]
+        if not isinstance(skills, list): skills = [str(skills)]
+
+        suggestions = fit_pred.tailoring_suggestions
+        if isinstance(suggestions, str):
+            if "\n" in suggestions: suggestions = [s.strip(" -*") for s in suggestions.split("\n") if s.strip()]
+            else:
+                 try: suggestions = ast.literal_eval(suggestions)
+                 except: suggestions = [suggestions]
+        if not isinstance(suggestions, list): suggestions = [str(suggestions)]
+
+        # 2. Draft Content
+        draft_pred = self.agent(
+             task_type="draft",
+             current_summary=resume_summary,
+             experience_highlights=experience_text, # We'll need to pass this in
+             target_company=company,
+             founder_values=founder,
+             key_skills=str(skills)
+        )
+
+        # Parse revised bullets
+        bullets = draft_pred.revised_bullets
+        if isinstance(bullets, str):
+            try: bullets = ast.literal_eval(bullets)
+            except: bullets = [] # Fallback
+        
+        if not isinstance(bullets, list): bullets = []
+
+        return {
+            "analysis": fit_pred.fit_analysis,
+            "skills_to_highlight": skills,
+            "suggestions": suggestions,
+            "draft_summary": draft_pred.revised_summary,
+            "draft_bullets": bullets
         }
 
 # Singleton
