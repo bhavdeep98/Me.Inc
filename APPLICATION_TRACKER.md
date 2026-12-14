@@ -224,3 +224,43 @@ This is a tool you'll actually use every day, not a system that tries to do ever
 5. Track your outreach and progress
 
 Good luck with your job search! 🚀
+
+## Recent Applications
+
+### Hopmap - Technical Co-founder (YC Cofounder Matching)
+**Added:** December 19, 2025  
+**Status:** Researching  
+**Priority:** High  
+**URL:** https://www.startupschool.org/cofounder-matching/candidate/hhnnBW3lvI
+
+**About the Opportunity:**
+Leonardo Corte reached out via YC's Cofounder matching platform looking for a technical co-founder for Hopmap, a networking app for tech professionals. The app unifies personal networks with AI-powered pathfinding using the theory of six degrees of separation.
+
+**Founder Background:**
+- 6 years in Web3, 3 years in startup ecosystem
+- 2000+ person global network
+- Former K-12 edtech founder, worked at Staaake NYC
+- Published 9 books on business/entrepreneurship
+- Strong educational background (Wharton, multiple university specializations)
+- Edge fund scout for sustainability startups
+
+**Product Concept:**
+- Networking app for tech professionals
+- Personal network mapping with AI agent
+- Uses 6 degrees of separation theory for connection pathfinding
+- NFC business cards integration
+- Private notes and tags for contacts
+- Validated with 50-person community
+
+**Why Interesting:**
+- Similar to our Conductor/Superposition work
+- Strong alignment with our networking/connection tools experience
+- Technical co-founder role with 50/50 equity split
+- Full-time commitment opportunity
+- Pre-seed stage with clear product vision
+
+**Next Steps:**
+- Schedule call to discuss technical architecture
+- Understand specific technical requirements and stack
+- Assess product-market fit and differentiation from existing tools
+- Evaluate equity structure and commitment expectations
