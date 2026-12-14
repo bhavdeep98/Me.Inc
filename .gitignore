@@ -36,3 +36,24 @@ npm-debug.log*
 htmlcov/
 .pytest_cache/
 
+# macmini backup 2026-12-14
+.env.*
+.env*
+*.pem
+*.p8
+*.key
+*.p12
+credentials*
+*_credentials*
+secrets*
+id_rsa*
+.venv/
+myenv/
+*.gguf
+*.safetensors
+*.ckpt
+*.pt
+*.pth
+*.onnx
+*.h5
+*.sqlite
